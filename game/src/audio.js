@@ -1,101 +1,111 @@
-// audio.js — every sound in the game is synthesised live with WebAudio.
-// No sound files, no network: a few oscillators, envelopes and a little
-// filtered noise, written for this game alone.
-
-export class Sfx {
+// The night's sounds, all synthesised with WebAudio — no audio files.
+// A soft pad hums underneath; every deed answers with its own small phrase.
+export class NightSound {
   constructor() {
     this.ctx = null;
-    this.muted = false;
     this.master = null;
+    this.padStarted = false;
+    this.muted = false;
   }
 
-  // Browsers only let audio start after a gesture; call from any click/key.
+  /** Create the context on the first user gesture; browsers demand that. */
   ensure() {
     if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume();
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
       return;
     }
-    try {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      this.ctx = new AC();
-      this.master = this.ctx.createGain();
-      this.master.gain.value = 0.5;
-      this.master.connect(this.ctx.destination);
-    } catch {
-      this.ctx = null;
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    if (!AudioContext) return;
+    this.ctx = new AudioContext();
+    this.master = this.ctx.createGain();
+    this.master.gain.value = this.muted ? 0 : 0.5;
+    this.master.connect(this.ctx.destination);
+    this.startPad();
+  }
+
+  setMuted(muted) {
+    this.muted = muted;
+    if (this.master && this.ctx) {
+      this.master.gain.setTargetAtTime(muted ? 0 : 0.5, this.ctx.currentTime, 0.05);
     }
   }
 
-  setMuted(m) {
-    this.muted = m;
-    if (this.master) this.master.gain.value = m ? 0 : 0.5;
+  startPad() {
+    if (this.padStarted || !this.ctx) return;
+    this.padStarted = true;
+    const ctx = this.ctx;
+    const padGain = ctx.createGain();
+    padGain.gain.value = 0.05;
+    padGain.connect(this.master);
+    for (const freq of [110, 164.81, 220]) {
+      const osc = ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.value = freq;
+      osc.detune.value = (freq === 164.81 ? 4 : -3);
+      osc.connect(padGain);
+      osc.start();
+    }
+    const lfo = ctx.createOscillator();
+    lfo.frequency.value = 0.08;
+    const lfoGain = ctx.createGain();
+    lfoGain.gain.value = 0.02;
+    lfo.connect(lfoGain);
+    lfoGain.connect(padGain.gain);
+    lfo.start();
   }
 
-  // One soft note: type, frequency, start delay, length, loudness.
-  note(type, freq, when, dur, vol) {
+  /** One short tone that fades out. */
+  tone(freq, at, dur, type, vol) {
     if (!this.ctx || this.muted) return;
-    const t0 = this.ctx.currentTime + when;
-    const osc = this.ctx.createOscillator();
-    const g = this.ctx.createGain();
+    const ctx = this.ctx;
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
     osc.type = type;
     osc.frequency.value = freq;
-    g.gain.setValueAtTime(0, t0);
-    g.gain.linearRampToValueAtTime(vol, t0 + 0.015);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    osc.connect(g);
-    g.connect(this.master);
+    const t0 = ctx.currentTime + at;
+    gain.gain.setValueAtTime(0, t0);
+    gain.gain.linearRampToValueAtTime(vol, t0 + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
+    osc.connect(gain);
+    gain.connect(this.master);
     osc.start(t0);
     osc.stop(t0 + dur + 0.05);
   }
 
-  // A breath of filtered noise, for wind and creaks.
-  noise(when, dur, vol, freq) {
-    if (!this.ctx || this.muted) return;
-    const t0 = this.ctx.currentTime + when;
-    const len = Math.max(1, Math.floor(this.ctx.sampleRate * dur));
-    const buf = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
-    const d = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
-    const src = this.ctx.createBufferSource();
-    src.buffer = buf;
-    const f = this.ctx.createBiquadFilter();
-    f.type = 'lowpass';
-    f.frequency.value = freq;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(vol, t0);
-    g.gain.exponentialRampToValueAtTime(0.0001, t0 + dur);
-    src.connect(f);
-    f.connect(g);
-    g.connect(this.master);
-    src.start(t0);
+  /** A click that answers at once. */
+  click() {
+    this.ensure();
+    this.tone(660, 0, 0.09, 'triangle', 0.25);
   }
 
-  click() { this.note('triangle', 660, 0, 0.09, 0.12); }
-  select() { this.note('triangle', 523.25, 0, 0.08, 0.1); this.note('triangle', 783.99, 0.06, 0.12, 0.1); }
-  pickup() { this.note('sine', 659.25, 0, 0.25, 0.16); this.note('sine', 987.77, 0.09, 0.35, 0.16); }
-  splash() {
-    // A soft plip on the pond: a low blip falling away under a hush of noise.
-    this.note('sine', 392.0, 0, 0.18, 0.1);
-    this.note('sine', 261.63, 0.07, 0.3, 0.08);
-    this.noise(0, 0.25, 0.05, 1200);
+  /** A rising two-note catch. */
+  catchChime() {
+    this.tone(880, 0, 0.16, 'sine', 0.3);
+    this.tone(1318, 0.07, 0.28, 'sine', 0.28);
   }
-  lantern() {
-    // A warm little major chord, note by note, like a lamp catching.
-    [261.63, 329.63, 392.0, 523.25].forEach((f, i) => this.note('sine', f, i * 0.09, 0.6, 0.14));
-    this.noise(0, 0.4, 0.05, 2400);
+
+  /** A warm chord when a lantern wakes. */
+  lanternChord() {
+    this.tone(523.25, 0, 0.7, 'triangle', 0.22);
+    this.tone(659.25, 0.05, 0.7, 'triangle', 0.2);
+    this.tone(783.99, 0.1, 0.9, 'triangle', 0.2);
   }
-  gate() {
-    this.note('sawtooth', 110, 0, 0.5, 0.05);
-    this.note('sawtooth', 82, 0.12, 0.5, 0.05);
-    this.noise(0.05, 0.45, 0.08, 500);
-    this.note('triangle', 523.25, 0.55, 0.2, 0.12);
+
+  /** The gate's low wooden groan. */
+  gateGroan() {
+    this.tone(98, 0, 0.5, 'sawtooth', 0.1);
+    this.tone(147, 0.12, 0.6, 'sawtooth', 0.08);
   }
-  sleepy() { this.note('sine', 220, 0, 0.7, 0.08); this.note('sine', 174.61, 0.25, 0.9, 0.07); }
-  win() {
-    // A dawn arpeggio up the C-major pentatonic, then a soft landing chord.
-    [261.63, 293.66, 329.63, 392.0, 440.0, 523.25, 659.25].forEach((f, i) => this.note('triangle', f, i * 0.11, 0.7, 0.14));
-    [523.25, 659.25, 783.99].forEach((f) => this.note('sine', f, 0.85, 1.4, 0.1));
-    this.noise(0, 1.2, 0.04, 3000);
+
+  /** A soft ripple for the moon pond. */
+  ripple() {
+    this.tone(392, 0, 0.3, 'sine', 0.2);
+    this.tone(329.63, 0.12, 0.4, 'sine', 0.16);
   }
-  chime() { this.note('sine', 1046.5, 0, 0.5, 0.05); }
+
+  /** The tree's waking phrase, high and slow. */
+  winMelody() {
+    const notes = [523.25, 659.25, 783.99, 1046.5, 783.99, 1046.5];
+    notes.forEach((freq, i) => this.tone(freq, i * 0.16, 0.55, 'sine', 0.24));
+  }
 }

@@ -1,668 +1,731 @@
-// render.js — paints the whole night garden on one canvas, in the logical
-// 1280 x 800 space world.js describes. Everything is drawn with canvas
-// shapes and gradients: no image files, no fonts to download, nothing
-// fetched. Stars, flowers and fireflies sit where a fixed-seed random
-// generator puts them, so every load of the game paints the same garden.
+// The painter: everything the night garden shows, drawn fresh every frame on
+// one canvas. All art is code here — gradients, arcs and paths, no images.
+import { GARDEN_HEIGHT, GARDEN_WIDTH, GROUND_Y, litCount } from './state.js';
+import { GATE, KEY_STONE, PAPER_LANTERN, POND, STAR_LANTERN, STONE_LANTERN, TREE, hotspots } from './world.js';
 
-import { W, H, HOTSPOTS, ITEMS } from './world.js';
-
-// Fixed-seed generator: the same garden on every load.
-function mulberry32(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0; a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
-const rnd = mulberry32(20261206);
-const STARS = Array.from({ length: 110 }, () => ({
-  x: rnd() * W, y: rnd() * 380, r: 0.6 + rnd() * 1.7,
-  phase: rnd() * Math.PI * 2, speed: 0.4 + rnd() * 1.2, base: 0.35 + rnd() * 0.55,
-}));
-const FLOWERS = Array.from({ length: 46 }, () => ({
-  x: 30 + rnd() * (W - 60), y: 600 + rnd() * 88,
-  c: ['#e58bb1', '#f2c14e', '#9db8ff', '#f6f0ff', '#ff9d76'][Math.floor(rnd() * 5)],
-  r: 2.5 + rnd() * 2.5, phase: rnd() * Math.PI * 2,
-}));
-const FLIES = Array.from({ length: 16 }, () => ({
-  cx: 300 + (rnd() - 0.5) * 190, cy: 585 + (rnd() - 0.5) * 70,
-  amp: 12 + rnd() * 26, speed: 0.5 + rnd() * 1.1, phase: rnd() * Math.PI * 2,
-  r: 1.6 + rnd() * 1.6,
-}));
-const DRIFTERS = Array.from({ length: 7 }, () => ({
-  x: rnd() * W, y: 430 + rnd() * 200,
-  amp: 20 + rnd() * 30, speed: 0.25 + rnd() * 0.4, phase: rnd() * Math.PI * 2,
-}));
-// Glints on the moon pond, twinkling on their own slow rhythm.
-const POND_GLINTS = Array.from({ length: 5 }, (_, i) => ({
-  x: 1080 + rnd() * 140, y: 650 + rnd() * 36, phase: i * 1.3, speed: 0.7 + rnd() * 0.6,
-}));
-
-// Blend two #rrggbb colours by t (0..1).
-function mix(a, b, t) {
-  const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
-  const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
-  return `rgb(${pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(',')})`;
-}
-
-function rr(ctx, x, y, w, h, r) {
-  ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.arcTo(x + w, y, x + w, y + h, r);
-  ctx.arcTo(x + w, y + h, x, y + h, r);
-  ctx.arcTo(x, y + h, x, y, r);
-  ctx.arcTo(x, y, x + w, y, r);
-  ctx.closePath();
-}
-
-function wrapText(ctx, text, maxW) {
-  const words = text.split(' ');
-  const lines = [];
-  let line = '';
-  for (const word of words) {
-    const test = line ? `${line} ${word}` : word;
-    if (ctx.measureText(test).width > maxW && line) { lines.push(line); line = word; }
-    else line = test;
+function skyGradient(ctx, dawn) {
+  const g = ctx.createLinearGradient(0, 0, 0, GARDEN_HEIGHT);
+  if (dawn <= 0) {
+    g.addColorStop(0, '#0b1030');
+    g.addColorStop(0.45, '#1b2a52');
+    g.addColorStop(0.72, '#2c4a63');
+    g.addColorStop(1, '#101d33');
+  } else {
+    g.addColorStop(0, '#3a2a5e');
+    g.addColorStop(0.45, '#7a4a6e');
+    g.addColorStop(0.72, '#c97e5a');
+    g.addColorStop(1, '#f2b879');
   }
-  if (line) lines.push(line);
-  return lines.slice(0, 3);
+  return g;
 }
 
-function glow(ctx, x, y, r, colour, alpha) {
-  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
-  g.addColorStop(0, colour.replace('A', String(alpha)));
-  g.addColorStop(1, colour.replace('A', '0'));
-  ctx.fillStyle = g;
-  ctx.beginPath();
-  ctx.arc(x, y, r, 0, Math.PI * 2);
-  ctx.fill();
-}
-
-// --- the scene -------------------------------------------------------------
-
-function drawSky(ctx, S) {
-  const d = S.dawn;
-  const g = ctx.createLinearGradient(0, 0, 0, 560);
-  g.addColorStop(0, mix('#0a0f33', '#43307a', d));
-  g.addColorStop(0.55, mix('#16224f', '#7a4a8a', d));
-  g.addColorStop(1, mix('#274b63', '#e8915a', d));
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 0, W, 560);
-
-  // Stars fade as dawn comes.
-  ctx.save();
-  ctx.globalAlpha = Math.max(0, 1 - d * 1.4);
-  for (const s of STARS) {
-    ctx.globalAlpha = Math.max(0, (s.base + Math.sin(S.time * s.speed + s.phase) * 0.25) * (1 - d * 1.4));
-    ctx.fillStyle = '#fff8e0';
+function drawStars(ctx, state) {
+  for (const s of state.stars) {
+    const a = 0.35 + 0.65 * Math.abs(Math.sin(state.time * 0.9 + s.twinkle));
+    ctx.globalAlpha = a * (1 - state.dawn * 0.85);
+    ctx.fillStyle = '#dfe8ff';
     ctx.beginPath();
     ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
     ctx.fill();
   }
-  ctx.restore();
-
-  // Moon and halo.
-  ctx.save();
-  ctx.globalAlpha = 1 - d * 0.7;
-  glow(ctx, 1062, 118, 110, 'rgba(255,244,200,A)', 0.35);
-  ctx.fillStyle = '#fdf6d8';
-  ctx.beginPath();
-  ctx.arc(1062, 118, 44, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = 'rgba(214,200,150,0.55)';
-  for (const [cx, cy, cr] of [[1048, 106, 9], [1078, 130, 12], [1062, 138, 6]]) {
-    ctx.beginPath(); ctx.arc(cx, cy, cr, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.restore();
-
-  // Distant hills.
-  ctx.fillStyle = mix('#131c3a', '#5d4a7d', d);
-  ctx.beginPath();
-  ctx.moveTo(0, 520);
-  ctx.quadraticCurveTo(220, 430, 480, 505);
-  ctx.quadraticCurveTo(760, 565, 1020, 480);
-  ctx.quadraticCurveTo(1180, 440, 1280, 500);
-  ctx.lineTo(1280, 560); ctx.lineTo(0, 560);
-  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1;
 }
 
-function drawGround(ctx, S) {
-  const d = S.dawn;
-  const g = ctx.createLinearGradient(0, 520, 0, H);
-  g.addColorStop(0, mix('#1d3a24', '#4d7a4a', d));
-  g.addColorStop(1, mix('#0f2416', '#2e5a33', d));
-  ctx.fillStyle = g;
-  ctx.fillRect(0, 520, W, H - 520);
+function drawMoon(ctx, state) {
+  const x = 1120;
+  const y = 110;
+  const glow = ctx.createRadialGradient(x, y, 10, x, y, 120);
+  glow.addColorStop(0, 'rgba(255, 244, 200, 0.55)');
+  glow.addColorStop(1, 'rgba(255, 244, 200, 0)');
+  ctx.fillStyle = glow;
+  ctx.fillRect(x - 120, y - 120, 240, 240);
+  ctx.fillStyle = '#ffefc0';
+  ctx.beginPath();
+  ctx.arc(x, y, 44, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(214, 190, 140, 0.7)';
+  ctx.beginPath();
+  ctx.arc(x - 14, y - 8, 8, 0, Math.PI * 2);
+  ctx.arc(x + 12, y + 14, 6, 0, Math.PI * 2);
+  ctx.arc(x + 16, y - 18, 5, 0, Math.PI * 2);
+  ctx.fill();
+}
 
-  // Worn stone path: gate to the foreground, with a branch to the tree.
-  ctx.strokeStyle = 'rgba(214,200,160,0.28)';
-  ctx.lineCap = 'round';
-  ctx.lineWidth = 46;
+function drawHills(ctx) {
+  ctx.fillStyle = '#16263f';
   ctx.beginPath();
-  ctx.moveTo(560, 560); ctx.quadraticCurveTo(580, 660, 640, 800);
-  ctx.stroke();
-  ctx.lineWidth = 34;
+  ctx.moveTo(0, GROUND_Y);
+  ctx.quadraticCurveTo(320, 520, 640, GROUND_Y - 6);
+  ctx.quadraticCurveTo(960, 540, 1280, GROUND_Y - 18);
+  ctx.lineTo(1280, GROUND_Y + 40);
+  ctx.lineTo(0, GROUND_Y + 40);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#0f2b26';
+  ctx.fillRect(0, GROUND_Y, GARDEN_WIDTH, GARDEN_HEIGHT - GROUND_Y);
+  // A winding path from the gate to the pond.
+  ctx.fillStyle = '#274b3f';
   ctx.beginPath();
-  ctx.moveTo(640, 700); ctx.quadraticCurveTo(740, 690, 820, 672);
+  ctx.moveTo(1180, GROUND_Y + 4);
+  ctx.quadraticCurveTo(900, 660, 640, 700);
+  ctx.quadraticCurveTo(420, 730, 180, 780);
+  ctx.lineTo(240, 800);
+  ctx.quadraticCurveTo(460, 760, 660, 730);
+  ctx.quadraticCurveTo(920, 690, 1210, 640);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawTree(ctx, state) {
+  const lit = litCount(state.lanterns);
+  // Trunk: a wide, gnarled shape.
+  ctx.fillStyle = '#4a3220';
+  ctx.beginPath();
+  ctx.moveTo(612, 612);
+  ctx.quadraticCurveTo(600, 480, 618, 380);
+  ctx.quadraticCurveTo(626, 330, 640, 300);
+  ctx.quadraticCurveTo(654, 330, 662, 380);
+  ctx.quadraticCurveTo(680, 480, 668, 612);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#3a2617';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(640, 560);
+  ctx.quadraticCurveTo(560, 470, 500, 400);
+  ctx.moveTo(640, 520);
+  ctx.quadraticCurveTo(730, 440, 790, 380);
+  ctx.moveTo(640, 470);
+  ctx.quadraticCurveTo(640, 380, 640, 320);
   ctx.stroke();
-  ctx.fillStyle = 'rgba(226,212,170,0.35)';
-  for (const [x, y] of [[566, 590], [592, 640], [620, 700], [632, 752], [700, 690], [770, 678]]) {
-    ctx.beginPath(); ctx.ellipse(x, y, 26, 10, 0.2, 0, Math.PI * 2); ctx.fill();
+  // Canopy: overlapping deep-green puffs.
+  const puffs = [
+    [640, 250, 150], [520, 300, 105], [760, 300, 105],
+    [560, 210, 95], [720, 210, 95], [640, 180, 90],
+  ];
+  for (const [x, y, r] of puffs) {
+    const g = ctx.createRadialGradient(x - r * 0.3, y - r * 0.3, r * 0.2, x, y, r);
+    g.addColorStop(0, state.won ? '#3f7a4a' : '#234d33');
+    g.addColorStop(1, state.won ? '#2c5a37' : '#142f1e');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
   }
-
-  // Flower beds.
-  for (const f of FLOWERS) {
-    const sway = Math.sin(S.time * 0.8 + f.phase) * 1.5;
-    ctx.strokeStyle = '#2f6b34';
-    ctx.lineWidth = 2;
-    ctx.beginPath(); ctx.moveTo(f.x, f.y + 4); ctx.lineTo(f.x + sway, f.y); ctx.stroke();
-    ctx.fillStyle = f.c;
-    for (let p = 0; p < 5; p++) {
-      const a = (p / 5) * Math.PI * 2;
+  // Fireflies' home: tiny lights sleeping in the canopy until the tree wakes.
+  if (state.won) {
+    for (let i = 0; i < 12; i += 1) {
+      const a = i * 2.4 + state.time * 0.4;
+      const x = 640 + Math.cos(a) * (40 + (i % 4) * 28);
+      const y = 250 + Math.sin(a * 1.3) * 70;
+      ctx.fillStyle = 'rgba(255, 230, 130, 0.9)';
       ctx.beginPath();
-      ctx.arc(f.x + sway + Math.cos(a) * f.r, f.y + Math.sin(a) * f.r * 0.7, f.r * 0.62, 0, Math.PI * 2);
+      ctx.arc(x, y, 2.5, 0, Math.PI * 2);
       ctx.fill();
     }
-    ctx.fillStyle = '#fff3c4';
-    ctx.beginPath(); ctx.arc(f.x + sway, f.y, f.r * 0.55, 0, Math.PI * 2); ctx.fill();
   }
-
-  // Moon pond, right side, with a wobbling moon reflection.
-  ctx.save();
-  ctx.beginPath(); ctx.ellipse(1150, 668, 118, 36, 0, 0, Math.PI * 2); ctx.clip();
-  const pg = ctx.createLinearGradient(0, 632, 0, 704);
-  pg.addColorStop(0, mix('#1b3a5e', '#7a6a9a', d));
-  pg.addColorStop(1, mix('#0a1c33', '#3a3a6a', d));
-  ctx.fillStyle = pg;
-  ctx.fillRect(1032, 632, 236, 72);
-  ctx.fillStyle = `rgba(253,246,216,${0.5 - d * 0.25})`;
-  for (let i = 0; i < 5; i++) {
-    const wob = Math.sin(S.time * 1.3 + i * 1.7) * 6;
-    const w = 40 - i * 6;
-    ctx.globalAlpha = 0.75 - i * 0.12;
+  // The tree's face: closed eyes while asleep, open and smiling when awake.
+  ctx.strokeStyle = '#0f2416';
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  if (state.won) {
     ctx.beginPath();
-    ctx.ellipse(1150 + wob, 642 + i * 11, w / 2, 2.2, 0, 0, Math.PI * 2);
+    ctx.arc(612, 420, 9, 0, Math.PI * 2);
+    ctx.arc(668, 420, 9, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.fillStyle = '#0f2416';
+    ctx.beginPath();
+    ctx.arc(612, 420, 3.5, 0, Math.PI * 2);
+    ctx.arc(668, 420, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(640, 452, 16, 0.15 * Math.PI, 0.85 * Math.PI);
+    ctx.stroke();
+  } else {
+    ctx.beginPath();
+    ctx.arc(612, 420, 10, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.arc(668, 420, 10, Math.PI * 1.1, Math.PI * 1.9);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(628, 458);
+    ctx.lineTo(652, 458);
+    ctx.stroke();
+  }
+  // A plaque of moss at the trunk's foot counts the lights.
+  ctx.fillStyle = 'rgba(10, 20, 14, 0.65)';
+  ctx.beginPath();
+  ctx.roundRect(596, 560, 88, 26, 8);
+  ctx.fill();
+  ctx.fillStyle = '#ffe9a8';
+  ctx.font = 'bold 15px Georgia, serif';
+  ctx.textAlign = 'center';
+  ctx.fillText(`✦ ${lit} / 3 ✦`, 640, 578);
+}
+
+function glow(ctx, x, y, r, colour) {
+  const g = ctx.createRadialGradient(x, y, 2, x, y, r);
+  g.addColorStop(0, colour);
+  g.addColorStop(1, 'rgba(255, 200, 90, 0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+}
+
+function drawStoneLantern(ctx, state) {
+  const { x, y } = STONE_LANTERN;
+  const lit = state.lanterns.stone;
+  if (lit) glow(ctx, x, y - 26, 120, 'rgba(255, 190, 90, 0.5)');
+  ctx.fillStyle = '#6f7480';
+  ctx.beginPath();
+  ctx.moveTo(x - 34, y + 34);
+  ctx.lineTo(x - 26, y - 6);
+  ctx.lineTo(x + 26, y - 6);
+  ctx.lineTo(x + 34, y + 34);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = '#8a8f9c';
+  ctx.fillRect(x - 30, y - 58, 60, 52);
+  ctx.fillStyle = lit ? '#ffd97a' : '#2a2f3d';
+  ctx.fillRect(x - 20, y - 48, 40, 32);
+  if (lit) {
+    ctx.fillStyle = '#fff3c4';
+    ctx.beginPath();
+    ctx.arc(x, y - 32, 9, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#5d626e';
+  ctx.beginPath();
+  ctx.moveTo(x - 38, y - 58);
+  ctx.lineTo(x, y - 82);
+  ctx.lineTo(x + 38, y - 58);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawPaperLantern(ctx, state) {
+  const { x, y } = PAPER_LANTERN;
+  const lit = state.lanterns.paper;
+  const sway = Math.sin(state.time * 0.8) * 4;
+  // A long bough reaches out from the Spirit Tree's canopy to hold the string,
+  // so the lantern hangs from the tree instead of floating in the sky.
+  ctx.strokeStyle = '#4a3220';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(760, 300);
+  ctx.quadraticCurveTo(880, 250, x, 238);
+  ctx.stroke();
+  ctx.strokeStyle = '#7a5a34';
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(x, 238);
+  ctx.lineTo(x + sway, y - 34);
+  ctx.stroke();
+  if (lit) glow(ctx, x + sway, y, 130, 'rgba(255, 170, 110, 0.55)');
+  ctx.fillStyle = lit ? '#ffb37a' : '#c98f6a';
+  ctx.beginPath();
+  ctx.ellipse(x + sway, y, 34, 40, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(120, 60, 30, 0.55)';
+  ctx.lineWidth = 2;
+  for (let i = -1; i <= 1; i += 1) {
+    ctx.beginPath();
+    ctx.ellipse(x + sway, y + i * 14, 30 - Math.abs(i) * 6, 6, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  if (lit) {
+    ctx.fillStyle = '#fff0b8';
+    ctx.beginPath();
+    ctx.arc(x + sway, y, 10, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.fillStyle = '#7a5a34';
+  ctx.fillRect(x + sway - 8, y - 46, 16, 8);
+  ctx.fillRect(x + sway - 8, y + 38, 16, 8);
+}
+
+function drawStarLantern(ctx, state) {
+  const { x, y } = STAR_LANTERN;
+  const lit = state.lanterns.star;
+  const pulse = lit ? 1 + Math.sin(state.time * 2.2) * 0.08 : 1;
+  if (lit) glow(ctx, x, y, 170, 'rgba(255, 220, 120, 0.65)');
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(pulse, pulse);
+  ctx.fillStyle = lit ? '#ffe27a' : '#8a7a52';
+  ctx.strokeStyle = '#6b5a2e';
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  for (let i = 0; i < 10; i += 1) {
+    const r = i % 2 === 0 ? 34 : 15;
+    const a = (i / 10) * Math.PI * 2 - Math.PI / 2;
+    if (i === 0) ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+    else ctx.lineTo(Math.cos(a) * r, Math.sin(a) * r);
+  }
+  ctx.closePath();
+  ctx.fill();
+  ctx.stroke();
+  ctx.restore();
+  if (lit) {
+    ctx.fillStyle = '#fff8d0';
+    ctx.beginPath();
+    ctx.arc(x, y, 7, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawGate(ctx, state) {
+  const { x, y } = GATE;
+  // Hedge wall along the right edge.
+  ctx.fillStyle = '#173a24';
+  ctx.beginPath();
+  ctx.roundRect(1120, 330, 160, 300, 18);
+  ctx.fill();
+  ctx.fillStyle = '#1d4a2e';
+  for (let i = 0; i < 14; i += 1) {
+    ctx.beginPath();
+    ctx.arc(1130 + (i % 5) * 32, 350 + Math.floor(i / 5) * 70, 22, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  // The arched gate.
+  ctx.fillStyle = '#3a2a18';
+  ctx.beginPath();
+  ctx.moveTo(x - 52, y + 110);
+  ctx.lineTo(x - 52, y);
+  ctx.quadraticCurveTo(x, y - 64, x + 52, y);
+  ctx.lineTo(x + 52, y + 110);
+  ctx.closePath();
+  ctx.fill();
+  if (state.gate.open) {
+    const g = ctx.createLinearGradient(x, y - 40, x, y + 110);
+    g.addColorStop(0, '#ffe9a8');
+    g.addColorStop(1, '#c98f4a');
+    ctx.fillStyle = g;
+    ctx.beginPath();
+    ctx.moveTo(x - 42, y + 108);
+    ctx.lineTo(x - 42, y + 6);
+    ctx.quadraticCurveTo(x, y - 48, x + 42, y + 6);
+    ctx.lineTo(x + 42, y + 108);
+    ctx.closePath();
+    ctx.fill();
+    // Open doors swung outwards.
+    ctx.fillStyle = '#5a4026';
+    ctx.save();
+    ctx.translate(x - 48, y + 60);
+    ctx.rotate(0.7);
+    ctx.fillRect(-6, -52, 12, 104);
+    ctx.restore();
+    ctx.save();
+    ctx.translate(x + 48, y + 60);
+    ctx.rotate(-0.7);
+    ctx.fillRect(-6, -52, 12, 104);
+    ctx.restore();
+  } else {
+    ctx.strokeStyle = '#241708';
+    ctx.lineWidth = 4;
+    for (let i = -1; i <= 1; i += 1) {
+      ctx.beginPath();
+      ctx.moveTo(x + i * 22, y - 30);
+      ctx.lineTo(x + i * 22, y + 106);
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.moveTo(x - 46, y + 30);
+    ctx.lineTo(x + 46, y + 30);
+    ctx.moveTo(x - 46, y + 80);
+    ctx.lineTo(x + 46, y + 80);
+    ctx.stroke();
+    ctx.fillStyle = '#d8b25e';
+    ctx.beginPath();
+    ctx.arc(x, y + 56, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#241708';
+    ctx.beginPath();
+    ctx.arc(x, y + 56, 3.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawPond(ctx, state) {
+  const { x, y, rx, ry } = POND;
+  const g = ctx.createRadialGradient(x, y, 10, x, y, rx);
+  g.addColorStop(0, '#274b63');
+  g.addColorStop(0.7, '#16283e');
+  g.addColorStop(1, '#0c1a2c');
+  ctx.fillStyle = g;
+  ctx.beginPath();
+  ctx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Moon's reflection, shimmering.
+  ctx.fillStyle = 'rgba(255, 240, 190, 0.35)';
+  ctx.beginPath();
+  ctx.ellipse(x + 40 + Math.sin(state.time * 0.6) * 6, y - 4, 46, 8, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(255, 240, 190, 0.18)';
+  ctx.beginPath();
+  ctx.ellipse(x + 40, y + 12, 30, 5, 0, 0, Math.PI * 2);
+  ctx.fill();
+  // Reeds at the pond's edge.
+  ctx.strokeStyle = '#2c5a37';
+  ctx.lineWidth = 4;
+  ctx.lineCap = 'round';
+  for (let i = 0; i < 7; i += 1) {
+    const rx0 = x - 190 + i * 16;
+    const sway = Math.sin(state.time + i) * 4;
+    ctx.beginPath();
+    ctx.moveTo(rx0, y + 18);
+    ctx.quadraticCurveTo(rx0 + sway, y - 22, rx0 + sway * 2, y - 38 - (i % 3) * 8);
+    ctx.stroke();
+  }
+  for (const ripple of state.pond.ripples) {
+    ctx.strokeStyle = `rgba(190, 220, 255, ${0.7 * ripple.life})`;
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.ellipse(x, y, ripple.r, ripple.r * 0.22, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+}
+
+function drawKeyStone(ctx, state) {
+  const { x, y } = KEY_STONE;
+  ctx.fillStyle = '#5d626e';
+  ctx.beginPath();
+  ctx.ellipse(x, y, 52, 16, 0, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#767b88';
+  ctx.beginPath();
+  ctx.ellipse(x, y - 4, 44, 12, 0, 0, Math.PI * 2);
+  ctx.fill();
+  if (!state.key.taken) {
+    const bobY = Math.sin(state.time * 2) * 3;
+    glow(ctx, x, y - 22 + bobY, 46, 'rgba(255, 215, 120, 0.4)');
+    ctx.strokeStyle = '#d8b25e';
+    ctx.fillStyle = '#e8c86a';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.arc(x - 8, y - 22 + bobY, 9, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.moveTo(x, y - 22 + bobY);
+    ctx.lineTo(x + 22, y - 14 + bobY);
+    ctx.moveTo(x + 14, y - 18 + bobY);
+    ctx.lineTo(x + 14, y - 8 + bobY);
+    ctx.moveTo(x + 20, y - 16 + bobY);
+    ctx.lineTo(x + 20, y - 7 + bobY);
+    ctx.stroke();
+  }
+}
+
+function drawFireflies(ctx, state) {
+  for (const fly of state.fireflies) {
+    if (fly.caught || fly.hidden) continue;
+    const pulse = 0.6 + 0.4 * Math.sin(state.time * 3 + fly.phase * 3);
+    glow(ctx, fly.x, fly.y, 26 * pulse + 10, `rgba(200, 255, 140, ${0.35 * pulse})`);
+    ctx.fillStyle = '#e8ffb0';
+    ctx.beginPath();
+    ctx.arc(fly.x, fly.y, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(120, 160, 60, 0.9)';
+    ctx.beginPath();
+    ctx.ellipse(fly.x, fly.y + 2, 3, 4.5, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawNara(ctx, state) {
+  const n = state.nara;
+  const bobY = n.walking ? Math.abs(Math.sin(n.bob)) * 4 : Math.sin(state.time * 1.6) * 1.5;
+  const x = n.x;
+  const y = n.y - bobY;
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(n.facing, 1);
+  // Cloak.
+  ctx.fillStyle = '#2e7f7a';
+  ctx.beginPath();
+  ctx.moveTo(-6, -58);
+  ctx.quadraticCurveTo(-20, -30, -24, 0);
+  ctx.quadraticCurveTo(0, 5, 24, 0);
+  ctx.quadraticCurveTo(20, -30, 6, -58);
+  ctx.closePath();
+  ctx.fill();
+  ctx.strokeStyle = '#1d5a56';
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  // Amber scarf.
+  ctx.fillStyle = '#e8a33d';
+  ctx.fillRect(-12, -52, 24, 7);
+  ctx.beginPath();
+  ctx.moveTo(8, -46);
+  ctx.quadraticCurveTo(16, -30, 12, -18);
+  ctx.lineTo(4, -20);
+  ctx.quadraticCurveTo(8, -34, 2, -46);
+  ctx.closePath();
+  ctx.fill();
+  // Head and hair.
+  ctx.fillStyle = '#f2c9a0';
+  ctx.beginPath();
+  ctx.arc(0, -66, 13, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = '#3a2a1e';
+  ctx.beginPath();
+  ctx.arc(0, -70, 13, Math.PI, Math.PI * 2);
+  ctx.quadraticCurveTo(14, -58, 12, -52);
+  ctx.lineTo(10, -64);
+  ctx.quadraticCurveTo(12, -72, 0, -74);
+  ctx.quadraticCurveTo(-12, -72, -10, -64);
+  ctx.lineTo(-12, -52);
+  ctx.quadraticCurveTo(-14, -58, -13, -68);
+  ctx.closePath();
+  ctx.fill();
+  // Star hairpin.
+  ctx.fillStyle = '#ffe27a';
+  ctx.beginPath();
+  ctx.arc(11, -76, 2.5, 0, Math.PI * 2);
+  ctx.fill();
+  // Feet peeking out while walking.
+  if (n.walking) {
+    ctx.fillStyle = '#5a4026';
+    const step = Math.sin(n.bob) * 6;
+    ctx.beginPath();
+    ctx.ellipse(-8 + step, 2, 6, 3, 0, 0, Math.PI * 2);
+    ctx.ellipse(8 - step, 2, 6, 3, 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+  // The jar's glow follows her when it holds light.
+  if (state.jar > 0) {
+    glow(ctx, x + 16 * n.facing, y - 30, 26 + state.jar * 8, 'rgba(220, 255, 150, 0.35)');
+  }
+}
+
+function drawSparkles(ctx, state) {
+  for (const s of state.sparkles) {
+    ctx.globalAlpha = Math.max(0, s.life);
+    ctx.fillStyle = '#ffe27a';
+    ctx.beginPath();
+    ctx.arc(s.x, s.y, 2.5, 0, Math.PI * 2);
     ctx.fill();
   }
   ctx.globalAlpha = 1;
-  ctx.restore();
-  // Glints that come and go on the water, like the moon blinking.
-  for (const gl of POND_GLINTS) {
-    const a = 0.25 + Math.max(0, Math.sin(S.time * gl.speed + gl.phase)) * 0.55;
-    ctx.fillStyle = `rgba(255,248,220,${a})`;
-    ctx.beginPath();
-    ctx.arc(gl.x, gl.y, 2.2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.fillStyle = '#2f6b34';
-  ctx.beginPath(); ctx.ellipse(1108, 676, 22, 7, 0.3, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(1196, 656, 18, 6, -0.3, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#f2c14e';
-  ctx.beginPath(); ctx.arc(1196, 652, 4, 0, Math.PI * 2); ctx.fill();
 }
 
-function drawHedgeAndGate(ctx, S) {
-  // Hedge wall across the back of the garden.
-  ctx.fillStyle = mix('#14301c', '#3d6b3a', S.dawn);
-  rr(ctx, 350, 428, 420, 138, 40); ctx.fill();
-  ctx.fillStyle = mix('#1d4a26', '#4d8a48', S.dawn);
-  for (let x = 362; x < 758; x += 26) {
-    ctx.beginPath(); ctx.arc(x, 440 + Math.sin(x * 0.35) * 5, 15, 0, Math.PI * 2); ctx.fill();
-  }
-  // Arch over the gate.
-  ctx.fillStyle = mix('#0d2412', '#2e5a33', S.dawn);
-  ctx.beginPath(); ctx.arc(560, 470, 62, Math.PI, 0); ctx.fill();
-  ctx.fillRect(498, 470, 124, 96);
-
-  if (S.gateOpen) {
-    // Doors swung open against the hedge, revealing a sunlit inner garden.
-    ctx.fillStyle = '#6b4a2a';
-    ctx.save(); ctx.translate(500, 470); ctx.rotate(-0.5); ctx.fillRect(-4, 0, 12, 92); ctx.restore();
-    ctx.save(); ctx.translate(620, 470); ctx.rotate(0.5); ctx.fillRect(-8, 0, 12, 92); ctx.restore();
-    const ig = ctx.createLinearGradient(0, 472, 0, 566);
-    ig.addColorStop(0, mix('#7a86c8', '#f2b06a', S.dawn));
-    ig.addColorStop(0.55, mix('#5a7a5a', '#e8c98a', S.dawn));
-    ig.addColorStop(1, mix('#2e5a33', '#7a9a4a', S.dawn));
-    ctx.fillStyle = ig;
-    ctx.fillRect(502, 472, 116, 94);
-    // A glimpse of the inner garden: path, grass tufts, flowers.
-    ctx.fillStyle = 'rgba(226,212,170,0.7)';
-    ctx.beginPath(); ctx.ellipse(560, 556, 16, 7, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(560, 532, 11, 5, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#e58bb1';
-    ctx.beginPath(); ctx.arc(528, 548, 3, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#f2c14e';
-    ctx.beginPath(); ctx.arc(592, 542, 3, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#f6f0ff';
-    ctx.beginPath(); ctx.arc(586, 556, 2.5, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = 'rgba(255,240,190,0.3)';
-    ctx.fillRect(502, 472, 116, 8);
-  } else {
-    // Closed wooden doors with iron bands and a keyhole.
-    ctx.fillStyle = '#7a5230';
-    rr(ctx, 502, 470, 116, 96, 8); ctx.fill();
-    ctx.strokeStyle = '#4a2f18';
-    ctx.lineWidth = 3;
-    for (const x of [530, 560, 590]) { ctx.beginPath(); ctx.moveTo(x, 472); ctx.lineTo(x, 564); ctx.stroke(); }
-    ctx.beginPath(); ctx.arc(560, 470, 58, Math.PI, 0); ctx.stroke();
-    ctx.strokeStyle = '#2c2c34';
-    ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.moveTo(506, 500); ctx.lineTo(614, 500); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(506, 540); ctx.lineTo(614, 540); ctx.stroke();
-    ctx.fillStyle = '#ffd76a';
-    ctx.beginPath(); ctx.arc(560, 522, 7, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#2c2c34';
-    ctx.beginPath(); ctx.arc(560, 522, 3, 0, Math.PI * 2); ctx.fill();
-  }
-}
-
-function drawStarLantern(ctx, S) {
-  if (!S.gateOpen && !S.lit.star) return;
-  const x = 560, y = 372;
-  const sway = Math.sin(S.time * 0.9) * 4;
-  ctx.strokeStyle = '#8a6a3a';
-  ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(560, 300); ctx.lineTo(x + sway, y - 26); ctx.stroke();
-  if (S.lit.star) glow(ctx, x + sway, y, 120, 'rgba(255,214,110,A)', 0.55);
-  ctx.fillStyle = S.lit.star ? '#ffe9a8' : '#8a7a5a';
-  ctx.beginPath(); ctx.ellipse(x + sway, y, 26, 32, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = S.lit.star ? '#c89b3c' : '#5a4a30';
-  ctx.lineWidth = 2;
-  for (const dy of [-16, 0, 16]) {
-    ctx.beginPath(); ctx.ellipse(x + sway, y + dy, 24 - Math.abs(dy) * 0.5, 6, 0, 0, Math.PI * 2); ctx.stroke();
-  }
-  ctx.fillStyle = '#c89b3c';
-  ctx.fillRect(x + sway - 8, y - 38, 16, 8);
-  ctx.fillRect(x + sway - 5, y + 30, 10, 8);
-  // A little star on its belly.
-  ctx.fillStyle = S.lit.star ? '#b97f1e' : '#6a5a3a';
-  ctx.font = '16px Georgia, serif';
-  ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-  ctx.fillText('★', x + sway, y + 1);
-}
-
-function drawTree(ctx, S) {
-  // Canopy: layered blobs, darker at the edges.
-  const sway = Math.sin(S.time * 0.5) * 3;
-  ctx.fillStyle = mix('#12280f', '#3a6b2e', S.dawn);
-  for (const [x, y, r] of [[800, 285, 95], [880, 235, 115], [970, 285, 95], [840, 320, 80], [930, 320, 80]]) {
-    ctx.beginPath(); ctx.arc(x + sway, y, r, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.fillStyle = mix('#1d4a20', '#4d8a3e', S.dawn);
-  for (const [x, y, r] of [[830, 270, 60], [890, 250, 70], [950, 272, 58]]) {
-    ctx.beginPath(); ctx.arc(x + sway, y, r, 0, Math.PI * 2); ctx.fill();
-  }
-  // Trunk with a sleepy face.
-  ctx.fillStyle = mix('#4a3220', '#6b4a2a', S.dawn);
-  ctx.beginPath();
-  ctx.moveTo(848, 560); ctx.quadraticCurveTo(856, 420, 838, 330);
-  ctx.lineTo(922, 330); ctx.quadraticCurveTo(904, 420, 912, 560);
-  ctx.closePath(); ctx.fill();
-  ctx.strokeStyle = 'rgba(0,0,0,0.25)';
-  ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(862, 380); ctx.quadraticCurveTo(870, 460, 862, 540); ctx.stroke();
-  ctx.beginPath(); ctx.moveTo(898, 380); ctx.quadraticCurveTo(890, 460, 898, 540); ctx.stroke();
-
-  const faceY = 448;
-  ctx.strokeStyle = '#2c1e12';
-  ctx.fillStyle = '#2c1e12';
-  ctx.lineWidth = 4;
-  ctx.lineCap = 'round';
-  if (S.spirit === 'awake') {
-    for (const ex of [858, 902]) {
-      ctx.beginPath(); ctx.arc(ex, faceY, 9, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(ex + 3, faceY - 3, 3, 0, Math.PI * 2); ctx.fill();
-      ctx.fillStyle = '#2c1e12';
-    }
-    ctx.beginPath(); ctx.arc(880, faceY + 30, 14, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-    ctx.fillStyle = 'rgba(232,120,120,0.5)';
-    ctx.beginPath(); ctx.ellipse(840, faceY + 18, 10, 6, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.beginPath(); ctx.ellipse(920, faceY + 18, 10, 6, 0, 0, Math.PI * 2); ctx.fill();
-  } else if (S.spirit === 'stir') {
-    for (const ex of [858, 902]) {
-      ctx.beginPath(); ctx.moveTo(ex - 9, faceY); ctx.lineTo(ex + 9, faceY); ctx.stroke();
-    }
-    ctx.beginPath(); ctx.arc(880, faceY + 26, 8, 0.2 * Math.PI, 0.8 * Math.PI); ctx.stroke();
-  } else {
-    for (const ex of [858, 902]) {
-      ctx.beginPath(); ctx.arc(ex, faceY + 4, 9, Math.PI * 1.1, Math.PI * 1.9); ctx.stroke();
-    }
-    ctx.beginPath(); ctx.arc(880, faceY + 30, 7, 0.15 * Math.PI, 0.85 * Math.PI); ctx.stroke();
-    // A "Z" drifting up from the sleeping tree.
-    const zy = faceY - 30 - ((S.time * 12) % 40);
-    ctx.save();
-    ctx.globalAlpha = Math.max(0, 0.8 - ((S.time * 12) % 40) / 50);
-    ctx.fillStyle = '#cfe0ff';
-    ctx.font = 'bold 20px Georgia, serif';
-    ctx.fillText('z', 918, zy);
-    ctx.restore();
-  }
-
-  // Hanging paper lantern on the branch.
-  const hx = 1035 + Math.sin(S.time * 0.9) * 5, hy = 388;
-  ctx.strokeStyle = '#3a2a18';
-  ctx.lineWidth = 3;
-  ctx.beginPath(); ctx.moveTo(1010, 330); ctx.lineTo(hx, hy - 24); ctx.stroke();
-  if (S.lit.east) glow(ctx, hx, hy, 95, 'rgba(255,190,90,A)', 0.5);
-  ctx.fillStyle = S.lit.east ? '#ffdf9e' : '#b09a78';
-  ctx.beginPath(); ctx.ellipse(hx, hy, 24, 30, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.strokeStyle = S.lit.east ? '#c89b3c' : '#6a5a3a';
-  ctx.lineWidth = 2;
-  for (const dy of [-14, 0, 14]) {
-    ctx.beginPath(); ctx.ellipse(hx, hy + dy, 22 - Math.abs(dy) * 0.4, 5, 0, 0, Math.PI * 2); ctx.stroke();
-  }
-  ctx.fillStyle = '#c89b3c';
-  ctx.fillRect(hx - 7, hy - 36, 14, 7);
-  ctx.fillRect(hx - 4, hy + 28, 8, 7);
-}
-
-function drawStoneLantern(ctx, S) {
-  const x = 150, baseY = 600;
-  ctx.fillStyle = mix('#3a3a42', '#6a6a72', S.dawn);
-  rr(ctx, x - 34, baseY - 14, 68, 16, 4); ctx.fill();
-  ctx.fillStyle = mix('#4a4a52', '#7a7a82', S.dawn);
-  rr(ctx, x - 14, baseY - 66, 28, 54, 4); ctx.fill();
-  if (S.lit.west) glow(ctx, x, baseY - 96, 85, 'rgba(255,200,100,A)', 0.55);
-  ctx.fillStyle = mix('#55555e', '#8a8a92', S.dawn);
-  rr(ctx, x - 30, baseY - 128, 60, 34, 4); ctx.fill();
-  ctx.fillStyle = S.lit.west ? '#ffe9a8' : '#2c2c34';
-  ctx.beginPath(); ctx.arc(x, baseY - 111, 11, 0, Math.PI * 2); ctx.fill();
-  if (S.lit.west) {
-    ctx.fillStyle = '#fff6d0';
-    ctx.beginPath(); ctx.arc(x, baseY - 111, 6, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.fillStyle = mix('#3a3a42', '#6a6a72', S.dawn);
-  ctx.beginPath(); ctx.moveTo(x - 38, baseY - 128); ctx.lineTo(x + 38, baseY - 128); ctx.lineTo(x + 22, baseY - 152); ctx.lineTo(x - 22, baseY - 152); ctx.closePath(); ctx.fill();
-  ctx.beginPath(); ctx.arc(x, baseY - 156, 6, 0, Math.PI * 2); ctx.fill();
-}
-
-function drawBush(ctx, S) {
-  ctx.fillStyle = mix('#12280f', '#2e5a28', S.dawn);
-  for (const [x, y, r] of [[268, 612, 42], [305, 590, 50], [345, 612, 42], [300, 625, 46]]) {
-    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-  }
-  ctx.fillStyle = mix('#1d4a20', '#4d8a3e', S.dawn);
-  for (const [x, y, r] of [[282, 600, 26], [318, 596, 28], [300, 618, 24]]) {
-    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill();
-  }
-  // Fireflies: bright while the jar is empty, fewer once caught.
-  const n = S.jarFull ? 5 : FLIES.length;
-  for (let i = 0; i < n; i++) {
-    const f = FLIES[i];
-    const fx = f.cx + Math.sin(S.time * f.speed + f.phase) * f.amp;
-    const fy = f.cy + Math.cos(S.time * f.speed * 0.8 + f.phase) * f.amp * 0.5;
-    const a = 0.55 + Math.sin(S.time * 2.2 + f.phase * 3) * 0.4;
-    glow(ctx, fx, fy, 12, `rgba(190,255,120,A)`, Math.max(0.1, a * 0.5));
-    ctx.fillStyle = `rgba(220,255,140,${Math.max(0.2, a)})`;
-    ctx.beginPath(); ctx.arc(fx, fy, f.r, 0, Math.PI * 2); ctx.fill();
-  }
-  // A few drifters across the whole garden.
-  for (const f of DRIFTERS) {
-    const fx = f.x + Math.sin(S.time * f.speed + f.phase) * f.amp;
-    const fy = f.y + Math.cos(S.time * f.speed * 0.7 + f.phase) * 12;
-    ctx.fillStyle = `rgba(200,255,130,${0.35 + Math.sin(S.time * 1.8 + f.phase) * 0.2})`;
-    ctx.beginPath(); ctx.arc(fx, fy, 1.8, 0, Math.PI * 2); ctx.fill();
-  }
-}
-
-function drawNara(ctx, S) {
-  const n = S.nara;
-  const bob = n.walking ? Math.abs(Math.sin(S.time * 9)) * 4 : Math.sin(S.time * 1.6) * 2;
-  const x = n.x, y = n.y - bob;
-  const dir = n.dir;
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(dir, 1);
-  // Soft shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath(); ctx.ellipse(0, 2, 26, 7, 0, 0, Math.PI * 2); ctx.fill();
-  // Cloak.
-  const cloak = ctx.createLinearGradient(0, -78, 0, 0);
-  cloak.addColorStop(0, '#2e7f8a');
-  cloak.addColorStop(1, '#1d5560');
-  ctx.fillStyle = cloak;
-  ctx.beginPath();
-  ctx.moveTo(0, -82);
-  ctx.quadraticCurveTo(20, -78, 22, -52);
-  ctx.quadraticCurveTo(26, -22, 30, 0);
-  ctx.quadraticCurveTo(0, 6, -30, 0);
-  ctx.quadraticCurveTo(-26, -22, -22, -52);
-  ctx.quadraticCurveTo(-20, -78, 0, -82);
-  ctx.closePath(); ctx.fill();
-  // Hood + face.
-  ctx.fillStyle = '#2e7f8a';
-  ctx.beginPath(); ctx.arc(2, -72, 17, 0, Math.PI * 2); ctx.fill();
-  ctx.fillStyle = '#f2c9a0';
-  ctx.beginPath(); ctx.arc(6, -70, 11, 0, Math.PI * 2); ctx.fill();
-  // Hair bun.
-  ctx.fillStyle = '#4a2f1d';
-  ctx.beginPath(); ctx.arc(-6, -84, 7, 0, Math.PI * 2); ctx.fill();
-  // Eyes.
-  ctx.fillStyle = '#241a12';
-  ctx.beginPath(); ctx.arc(9, -71, 1.8, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.arc(14, -71, 1.8, 0, Math.PI * 2); ctx.fill();
-  // Little lantern in her hand, swinging as she walks.
-  const swing = n.walking ? Math.sin(S.time * 9) * 0.25 : Math.sin(S.time * 1.6) * 0.08;
-  ctx.save();
-  ctx.translate(24, -34);
-  ctx.rotate(swing);
-  ctx.strokeStyle = '#8a6a3a';
-  ctx.lineWidth = 2;
-  ctx.beginPath(); ctx.moveTo(0, -8); ctx.lineTo(0, 0); ctx.stroke();
-  glow(ctx, 0, 8, 16, 'rgba(255,214,120,A)', 0.6);
-  ctx.fillStyle = '#ffe9a8';
-  ctx.beginPath(); ctx.arc(0, 8, 6, 0, Math.PI * 2); ctx.fill();
-  ctx.restore();
-  ctx.restore();
-}
-
-// --- interface: top bar, inventory, dialogue, overlays -------------------
-
-function drawTopBar(ctx, S) {
-  ctx.fillStyle = 'rgba(8,12,30,0.55)';
-  ctx.fillRect(0, 0, W, 46);
-  ctx.textBaseline = 'middle';
+function drawInventory(ctx, state) {
+  ctx.fillStyle = 'rgba(8, 14, 26, 0.82)';
+  ctx.fillRect(0, 748, GARDEN_WIDTH, 52);
+  ctx.fillStyle = 'rgba(255, 233, 168, 0.25)';
+  ctx.fillRect(0, 748, GARDEN_WIDTH, 1);
+  ctx.fillStyle = '#c9d4e8';
+  ctx.font = 'bold 13px Georgia, serif';
   ctx.textAlign = 'left';
-  ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 19px Georgia, serif';
-  ctx.fillText('✦ Nara and the Starlight Garden', 18, 24);
-  ctx.fillStyle = '#dfe8ff';
-  ctx.font = '15px Verdana, sans-serif';
-  ctx.textAlign = 'center';
-  const litCount = (S.lit.west ? 1 : 0) + (S.lit.east ? 1 : 0) + (S.lit.star ? 1 : 0);
-  ctx.fillText(S.won ? 'The garden wakes!' : `Light the three star-lanterns before dawn — ${litCount} of 3 lit`, 640, 24);
-  // Lantern dots.
-  for (let i = 0; i < 3; i++) {
-    const lit = [S.lit.west, S.lit.east, S.lit.star][i];
-    const cx = 1120 + i * 30;
-    ctx.fillStyle = lit ? '#ffd76a' : 'rgba(255,255,255,0.25)';
-    ctx.beginPath(); ctx.arc(cx, 23, 9, 0, Math.PI * 2); ctx.fill();
-    if (lit) glow(ctx, cx, 23, 18, 'rgba(255,214,110,A)', 0.5);
-  }
-  // Mute button.
-  ctx.fillStyle = 'rgba(255,255,255,0.12)';
-  rr(ctx, 1218, 10, 46, 26, 6); ctx.fill();
-  ctx.fillStyle = '#fff';
-  ctx.font = '15px Verdana, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.fillText(S.muted ? '🔇' : '🔊', 1241, 24);
-}
-
-function drawBottomBar(ctx, S) {
-  ctx.fillStyle = 'rgba(8,12,30,0.72)';
-  ctx.fillRect(0, 694, W, 106);
-  ctx.strokeStyle = 'rgba(255,233,168,0.35)';
-  ctx.lineWidth = 1;
-  ctx.beginPath(); ctx.moveTo(0, 694); ctx.lineTo(W, 694); ctx.stroke();
-
-  // Inventory: two slots.
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'alphabetic';
-  ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 12px Verdana, sans-serif';
-  ctx.fillText('SATCHEL', 22, 716);
-  const slots = [
-    { item: ITEMS[0], x: 22 },
-    { item: S.jarFull ? { ...ITEMS[1], name: 'Jar of Fireflies', glyph: '✨' } : ITEMS[1], x: 108 },
-  ];
-  for (let i = 0; i < slots.length; i++) {
-    const { item, x } = slots[i];
-    const selected = S.selected === item.id;
-    ctx.fillStyle = selected ? 'rgba(255,215,106,0.35)' : 'rgba(255,255,255,0.10)';
-    rr(ctx, x, 724, 72, 62, 8); ctx.fill();
-    ctx.strokeStyle = selected ? '#ffd76a' : 'rgba(255,255,255,0.35)';
-    ctx.lineWidth = selected ? 3 : 1.5;
-    rr(ctx, x, 724, 72, 62, 8); ctx.stroke();
-    ctx.font = '30px Verdana, sans-serif';
+  ctx.fillText('Satchel', 18, 768);
+  // Slot 1: the firefly jar.
+  drawSlot(ctx, 96, 754, 40, state.selected === 'jar', '1');
+  drawJar(ctx, 116, 774, state.jar);
+  ctx.fillStyle = '#e8eefc';
+  ctx.font = '13px Georgia, serif';
+  ctx.fillText(state.jar === 0 ? 'Firefly Jar — empty' : `Firefly Jar — ${state.jar} light${state.jar > 1 ? 's' : ''}`, 146, 772);
+  // Slot 2: the Brass Key.
+  drawSlot(ctx, 330, 754, 40, state.selected === 'key', '2');
+  if (state.key.taken) drawKeyIcon(ctx, 350, 774);
+  else {
+    ctx.fillStyle = 'rgba(200, 210, 230, 0.35)';
+    ctx.font = '20px Georgia, serif';
     ctx.textAlign = 'center';
-    ctx.fillText(item.glyph, x + 36, 760);
-    // The picked-up item's name turns gold, so the selection reads at a glance.
-    ctx.fillStyle = selected ? '#ffd76a' : '#e8ecff';
-    ctx.font = 'bold 10px Verdana, sans-serif';
-    ctx.fillText(item.name, x + 36, 782);
-    if (S.jarFull && item.id === 'jar') glow(ctx, x + 36, 748, 26, 'rgba(190,255,120,A)', 0.35);
+    ctx.fillText('?', 350, 782);
   }
-
-  // Dialogue panel.
+  ctx.fillStyle = state.key.taken ? '#e8eefc' : 'rgba(200, 210, 230, 0.45)';
+  ctx.font = '13px Georgia, serif';
   ctx.textAlign = 'left';
-  const dx = 206;
+  ctx.fillText(state.key.taken ? 'Brass Key' : 'Brass Key — not found', 380, 772);
+  // Lantern tally and keys, right side.
+  const lit = litCount(state.lanterns);
+  ctx.textAlign = 'right';
   ctx.fillStyle = '#ffe9a8';
-  ctx.font = 'bold 15px Georgia, serif';
-  ctx.fillText(`${S.dialogue.speaker}:`, dx, 724);
-  ctx.fillStyle = '#f4f6ff';
-  ctx.font = '17px Georgia, serif';
-  const lines = wrapText(ctx, S.dialogue.text, W - dx - 40);
-  lines.forEach((ln, i) => ctx.fillText(ln, dx, 750 + i * 22));
-  ctx.fillStyle = 'rgba(255,233,168,0.7)';
-  ctx.font = '11px Verdana, sans-serif';
-  ctx.fillText('Click a glowing spot, or Tab + Enter · 1/2 pick an item · H hint · M sound', dx, 792);
+  ctx.font = 'bold 14px Georgia, serif';
+  ctx.fillText(`✦ Lanterns ${lit} / 3`, 1262, 770);
+  ctx.fillStyle = '#9fb0cc';
+  ctx.font = '12px Georgia, serif';
+  ctx.fillText('Tab cycle · Enter use · H hint · M mute · R restart', 1262, 790);
 }
 
-// --- overlays ---------------------------------------------------------------
+function drawSlot(ctx, x, y, size, selected, keyLabel) {
+  ctx.fillStyle = selected ? 'rgba(255, 227, 122, 0.22)' : 'rgba(255, 255, 255, 0.06)';
+  ctx.strokeStyle = selected ? '#ffe37a' : 'rgba(200, 210, 230, 0.4)';
+  ctx.lineWidth = selected ? 2 : 1;
+  ctx.beginPath();
+  ctx.roundRect(x, y, size, size, 6);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#9fb0cc';
+  ctx.font = '10px Georgia, serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(keyLabel, x + 4, y + 11);
+}
 
-function drawTitle(ctx, S) {
-  ctx.fillStyle = 'rgba(6,8,24,0.62)';
-  ctx.fillRect(0, 0, W, H);
+function drawJar(ctx, x, y, count) {
+  ctx.strokeStyle = '#cfe8ff';
+  ctx.lineWidth = 2;
+  ctx.fillStyle = count > 0 ? 'rgba(232, 255, 176, 0.85)' : 'rgba(160, 190, 220, 0.18)';
+  ctx.beginPath();
+  ctx.roundRect(x - 9, y - 12, 18, 24, 5);
+  ctx.fill();
+  ctx.stroke();
+  ctx.fillStyle = '#8a97ad';
+  ctx.fillRect(x - 7, y - 16, 14, 5);
+  if (count > 0) {
+    ctx.fillStyle = '#fff3c4';
+    for (let i = 0; i < count; i += 1) {
+      ctx.beginPath();
+      ctx.arc(x - 4 + i * 4, y + 2 - (i % 2) * 5, 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+}
+
+function drawKeyIcon(ctx, x, y) {
+  ctx.strokeStyle = '#e8c86a';
+  ctx.fillStyle = '#e8c86a';
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.arc(x - 6, y, 7, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(x + 1, y);
+  ctx.lineTo(x + 16, y);
+  ctx.moveTo(x + 11, y);
+  ctx.lineTo(x + 11, y + 6);
+  ctx.moveTo(x + 15, y);
+  ctx.lineTo(x + 15, y + 5);
+  ctx.stroke();
+}
+
+function drawDialogue(ctx, state) {
+  const d = state.dialogue;
+  ctx.fillStyle = 'rgba(8, 14, 26, 0.78)';
+  ctx.beginPath();
+  ctx.roundRect(180, 684, 920, 60, 10);
+  ctx.fill();
+  ctx.strokeStyle = d.speaker === 'Spirit Tree' ? 'rgba(140, 220, 160, 0.5)' : 'rgba(255, 227, 122, 0.4)';
+  ctx.lineWidth = 1;
+  ctx.stroke();
+  ctx.fillStyle = d.speaker === 'Spirit Tree' ? '#a8e8b8' : '#ffe37a';
+  ctx.font = 'bold 13px Georgia, serif';
+  ctx.textAlign = 'left';
+  ctx.fillText(d.speaker, 200, 704);
+  ctx.fillStyle = '#eef2fb';
+  ctx.font = '16px Georgia, serif';
+  wrapText(ctx, d.text, 200, 726, 880, 18);
+}
+
+function wrapText(ctx, text, x, y, maxWidth, lineHeight) {
+  const words = text.split(' ');
+  let line = '';
+  let cy = y;
+  for (const word of words) {
+    const test = line === '' ? word : `${line} ${word}`;
+    if (ctx.measureText(test).width > maxWidth && line !== '') {
+      ctx.fillText(line, x, cy);
+      line = word;
+      cy += lineHeight;
+    } else {
+      line = test;
+    }
+  }
+  if (line !== '') ctx.fillText(line, x, cy);
+}
+
+function drawTitle(ctx, state) {
+  ctx.fillStyle = 'rgba(6, 10, 22, 0.55)';
+  ctx.fillRect(0, 0, GARDEN_WIDTH, GARDEN_HEIGHT);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffe9a8';
   ctx.font = 'bold 54px Georgia, serif';
-  ctx.fillText('Nara and the', 640, 300);
-  ctx.fillText('Starlight Garden', 640, 360);
-  ctx.fillStyle = '#dfe8ff';
+  ctx.fillText('Nara and the', 640, 250);
+  ctx.fillText('Starlight Garden', 640, 312);
+  ctx.fillStyle = '#eef2fb';
   ctx.font = '19px Georgia, serif';
-  ctx.fillText('A tiny point-and-click tale: light three lanterns before dawn', 640, 408);
-  ctx.fillText('and wake the sleeping Spirit Tree.', 640, 436);
-  const pulse = 0.6 + Math.sin(S.time * 2.4) * 0.4;
-  ctx.fillStyle = `rgba(255,233,168,${pulse})`;
+  ctx.fillText('One night to light three star-lanterns, or the old garden sleeps forever.', 640, 360);
+  ctx.fillStyle = '#c9d4e8';
+  ctx.font = '16px Georgia, serif';
+  ctx.fillText('Click a firefly to catch it · Click a lantern to light it · Talk to the Spirit Tree', 640, 398);
+  ctx.fillStyle = '#ffe37a';
   ctx.font = 'bold 20px Georgia, serif';
-  ctx.fillText('— Click anywhere or press Enter to begin —', 640, 500);
-  ctx.fillStyle = 'rgba(223,232,255,0.75)';
-  ctx.font = '14px Verdana, sans-serif';
-  ctx.fillText('Mouse to explore · Tab cycles the glowing spots · 1 / 2 pick up an item · H for a hint', 640, 544);
+  const pulse = 0.7 + 0.3 * Math.sin(state.time * 2.4);
+  ctx.globalAlpha = pulse;
+  ctx.fillText('— Click anywhere to begin —', 640, 452);
+  ctx.globalAlpha = 1;
 }
 
-function drawWin(ctx, S) {
-  ctx.fillStyle = 'rgba(20,16,40,0.45)';
-  ctx.fillRect(0, 0, W, H);
-  // Falling petals.
-  for (const p of S.petals) {
-    ctx.save();
-    ctx.translate(p.x, p.y);
-    ctx.rotate(p.rot);
-    ctx.fillStyle = p.c;
-    ctx.beginPath(); ctx.ellipse(0, 0, 7, 4, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.restore();
-  }
+function drawWin(ctx, state) {
+  // A light veil only: the dawn garden and the tree's open eyes stay visible
+  // below the words.
+  ctx.fillStyle = 'rgba(20, 16, 8, 0.32)';
+  ctx.fillRect(0, 0, GARDEN_WIDTH, GARDEN_HEIGHT);
   ctx.textAlign = 'center';
   ctx.fillStyle = '#ffe9a8';
   ctx.font = 'bold 46px Georgia, serif';
-  ctx.fillText('The Garden Wakes!', 640, 300);
-  ctx.fillStyle = '#fff6e0';
+  ctx.fillText('The garden wakes!', 640, 216);
+  ctx.fillStyle = '#fdf6dd';
   ctx.font = '20px Georgia, serif';
-  ctx.fillText('Petals drift, birds sing, morning light spills over the path.', 640, 344);
-  ctx.fillText('Nara did it — three lanterns, one brave little keeper.', 640, 374);
-  const pulse = 0.6 + Math.sin(S.time * 2.4) * 0.4;
-  ctx.fillStyle = `rgba(255,233,168,${pulse})`;
+  ctx.fillText('Three lanterns burn, the Spirit Tree opens its eyes,', 640, 264);
+  ctx.fillText('and dawn breaks over the Starlight Garden.', 640, 294);
+  ctx.fillStyle = '#ffe37a';
   ctx.font = 'bold 18px Georgia, serif';
-  ctx.fillText('— Press R to play again —', 640, 430);
+  ctx.fillText('Press R to play again', 640, 336);
 }
 
-// --- main entry -------------------------------------------------------------
-
-export function activeHotspots(S) {
-  return HOTSPOTS.filter((h) => !h.gated || S.gateOpen);
-}
-
-export function draw(ctx, S) {
-  ctx.clearRect(0, 0, W, H);
-  drawSky(ctx, S);
-  drawHedgeAndGate(ctx, S);
-  drawStarLantern(ctx, S);
-  drawGround(ctx, S);
-  drawTree(ctx, S);
-  drawStoneLantern(ctx, S);
-  drawBush(ctx, S);
-
-  // Hotspot glows: a breathing ring and a floating mark above each one.
-  for (const h of activeHotspots(S)) {
-    const pulse = 0.5 + Math.sin(S.time * 2.2 + h.x) * 0.3;
-    const isHover = S.hover === h.id;
-    const isFocus = S.focus >= 0 && activeHotspots(S)[S.focus] === h;
-    // With the Brass Key in hand, the locked gate's mark turns into a key:
-    // the game tells the player the gate is ready to open.
-    const glyph = h.id === 'gate' && !S.gateOpen && S.selected === 'key' ? '🗝' : h.glyph;
-    ctx.save();
-    ctx.globalAlpha = isHover ? 0.95 : 0.45 + pulse * 0.4;
-    ctx.strokeStyle = '#ffd76a';
-    ctx.lineWidth = isHover ? 3.5 : 2;
+function drawHover(ctx, state) {
+  const m = state.mouse;
+  if (m.x < 0 || state.title) return;
+  const list = hotspots(state);
+  const focused = state.focusIndex >= 0 ? list[state.focusIndex] : null;
+  if (focused) {
+    ctx.strokeStyle = 'rgba(255, 227, 122, 0.8)';
+    ctx.lineWidth = 2;
+    ctx.setLineDash([6, 5]);
     ctx.beginPath();
-    ctx.arc(h.x, h.y, h.r * (0.55 + pulse * 0.12), 0, Math.PI * 2);
+    ctx.arc(focused.x, focused.y, focused.r + 6, 0, Math.PI * 2);
     ctx.stroke();
-    ctx.globalAlpha = isHover ? 1 : 0.75;
-    ctx.font = '26px Verdana, sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(glyph, h.x, h.y - h.r - 8 + Math.sin(S.time * 1.8 + h.x) * 4);
-    ctx.restore();
-    if (isFocus) {
-      ctx.save();
-      ctx.strokeStyle = '#fff';
-      ctx.setLineDash([8, 6]);
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.arc(h.x, h.y, h.r * 0.72, 0, Math.PI * 2);
-      ctx.stroke();
-      ctx.restore();
-    }
+    ctx.setLineDash([]);
   }
-
-  drawNara(ctx, S);
-  drawTopBar(ctx, S);
-  drawBottomBar(ctx, S);
-
-  // Hover label near the cursor.
-  if (S.hover && S.mouse) {
-    const h = activeHotspots(S).find((x) => x.id === S.hover);
-    if (h) {
-      ctx.font = 'bold 14px Verdana, sans-serif';
-      const tw = ctx.measureText(h.label).width + 24;
-      const lx = Math.min(Math.max(S.mouse.x + 14, 8), W - tw - 8);
-      const ly = Math.max(S.mouse.y - 34, 52);
-      ctx.fillStyle = 'rgba(8,12,30,0.88)';
-      rr(ctx, lx, ly, tw, 26, 6); ctx.fill();
-      ctx.strokeStyle = '#ffd76a';
-      ctx.lineWidth = 1;
-      rr(ctx, lx, ly, tw, 26, 6); ctx.stroke();
-      ctx.fillStyle = '#ffe9a8';
-      ctx.textAlign = 'left';
-      ctx.textBaseline = 'middle';
-      ctx.fillText(h.label, lx + 12, ly + 14);
-    }
+  if (state.hoverLabel) {
+    ctx.font = '14px Georgia, serif';
+    const w = ctx.measureText(state.hoverLabel).width + 20;
+    let x = Math.min(m.x + 16, GARDEN_WIDTH - w - 8);
+    let y = Math.max(12, m.y - 34);
+    ctx.fillStyle = 'rgba(8, 14, 26, 0.9)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, w, 26, 6);
+    ctx.fill();
+    ctx.fillStyle = '#ffe9a8';
+    ctx.textAlign = 'left';
+    ctx.fillText(state.hoverLabel, x + 10, y + 18);
   }
+}
 
-  if (!S.started) drawTitle(ctx, S);
-  if (S.won) drawWin(ctx, S);
+/** Paint one frame of the garden. */
+export function draw(ctx, state) {
+  ctx.clearRect(0, 0, GARDEN_WIDTH, GARDEN_HEIGHT);
+  ctx.fillStyle = skyGradient(ctx, state.dawn);
+  ctx.fillRect(0, 0, GARDEN_WIDTH, GARDEN_HEIGHT);
+  drawStars(ctx, state);
+  drawMoon(ctx, state);
+  drawHills(ctx);
+  drawTree(ctx, state);
+  drawStarLantern(ctx, state);
+  drawPaperLantern(ctx, state);
+  drawStoneLantern(ctx, state);
+  drawGate(ctx, state);
+  drawPond(ctx, state);
+  drawKeyStone(ctx, state);
+  drawFireflies(ctx, state);
+  drawNara(ctx, state);
+  drawSparkles(ctx, state);
+  drawDialogue(ctx, state);
+  drawInventory(ctx, state);
+  drawHover(ctx, state);
+  if (state.title) drawTitle(ctx, state);
+  else if (state.won && state.dawn > 0.6) drawWin(ctx, state);
 }
