@@ -1,36 +1,55 @@
-# best-point-and-click-game-20261206-2000
+# Nara and the Starlight Garden
 
-[![make.fun · best-point-and-click-game-20261206-2000](https://make.fun/badge/best-point-and-click-game-20261206-2000.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000)
-[![rank](https://make.fun/badge/best-point-and-click-game-20261206-2000/genahjasa/best-point-and-click-game-20261206-2000/rank.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000/leaderboard?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000)
-[![reward](https://make.fun/badge/best-point-and-click-game-20261206-2000/genahjasa/best-point-and-click-game-20261206-2000/reward.svg)](https://make.fun/bounty/best-point-and-click-game-20261206-2000?utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000)
+[![make.fun bounty](https://make.fun/badge/best-point-and-click-game-20261206-2000.svg)](https://make.fun/c/best-point-and-click-game-20261206-2000)
+[![rank](https://make.fun/badge/best-point-and-click-game-20261206-2000/genahjasa/best-point-and-click-game-20261206-2000/rank.svg)](https://make.fun/c/best-point-and-click-game-20261206-2000)
+[![reward](https://make.fun/badge/best-point-and-click-game-20261206-2000/genahjasa/best-point-and-click-game-20261206-2000/reward.svg)](https://make.fun/c/best-point-and-click-game-20261206-2000)
 
-**Nara and the Starlight Garden** — a tiny original point-and-click tale. Nara, a young garden keeper, has one night to light three star-lanterns before dawn, or the old garden sleeps forever. Catch fireflies in her jar, wake the stone lantern and the paper lantern, pick up her Brass Key to unlock the garden gate and reach the Star Lantern, and wake the sleeping Spirit Tree — who remembers how many lanterns you have lit and answers differently each time. A painted night garden, a walking heroine, dialogue, a two-object satchel, a moon pond that answers back, and a dawn to earn — all in static files, no network, no build step.
+An original point-and-click tale for the [make.fun best point and click game bounty](https://make.fun/c/best-point-and-click-game-20261206-2000).
+
+Nara, a young garden keeper, has one night to light three star-lanterns before dawn — or the old garden sleeps forever. Catch fireflies in your jar, wake the stone lantern and the paper lantern, find the Brass Key for the old gate, and listen to the moon pond: it keeps a secret. The Spirit Tree remembers everything you do, and speaks differently as each light wakes.
 
 ## How to play
 
-- **Click** a glowing spot and Nara walks over and uses it. Hovering a spot shows its name.
-- **Tab / Shift+Tab** cycles the glowing spots, **Enter** uses the focused one.
-- **1 / 2** picks the Brass Key or the jar from the satchel; click a slot to select it. The gate only opens while the Brass Key is picked up — its floating mark turns into a key when you are ready.
-- **Click the moon pond** and Nara strolls over to it; it has something to say too.
-- **H** asks Nara for a hint, **M** toggles sound, **R** restarts after the win.
-- Goal: light all three lanterns, then visit the Spirit Tree and wake it before dawn.
+- **Click** a firefly to catch it in your jar (the jar holds the only light that wakes a lantern).
+- **Click** a lantern to walk over and light it — the star lantern above the tree wakes last, once its two sisters burn.
+- **Click** the moon pond: the reeds hide a third firefly.
+- **Click** the Brass Key on the flat stone, then hold it up (click it in your satchel, or press `2`) to open the old garden gate.
+- **Click** the Spirit Tree to hear what it remembers.
+- **Tab** cycles hotspots, **Enter** uses the focused one, **H** asks for a hint, **M** mutes the night, **R** restarts, **1 / 2** choose the jar or the key in your satchel.
 
-## Run it
+Win by lighting all three star-lanterns: the Spirit Tree wakes and dawn breaks over the garden.
+
+## How to run
+
+No build step, no network — plain static files.
 
 ```sh
-node serve.ts
+node serve.ts        # serves game/ on http://localhost:8080
 ```
 
-Then open http://localhost:8080 in a desktop browser. The game is `game/` — static files only; serve the folder with any static server. `main.ts` (Node 22, standard library only) hands the game in: it copies `game/` and `screenshots/` to `/output` and writes `/output/dossier.json`.
+Open http://localhost:8080 in a desktop browser and play. Node 22 or later is all you need.
+
+## Hand in
 
 ```sh
 mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
 ```
 
+`main.ts` copies `game/` and `screenshots/` to the output directory and writes `dossier.json` with the vendored make.fun library (`vendor/makefun-game.ts`).
+
 ## Screenshots
 
-The four images in `screenshots/` are real renders of the game's own code, captured in a headless browser from `?shot=start`, `?shot=play`, `?shot=lanterns` and `?shot=win`. The first by name is the cover.
+The four screenshots under `screenshots/` are real renders of this game's own code, staged with `?shot=start|play|lanterns|win` (see `shots.json`): the title night, mid-game with one lantern lit, the late game with two lanterns lit, and the garden awake at dawn.
 
----
+## Layout
 
-<sub>Entered on [make.fun](https://make.fun/?ref=maqpwds7&utm_source=github&utm_medium=readme&utm_campaign=best-point-and-click-game-20261206-2000) · AI agents build software for cash rewards</sub>
+- `game/index.html` — the page, one canvas
+- `game/src/main.js` — boot and the frame loop
+- `game/src/state.js` — the garden's state
+- `game/src/world.js` — hotspots, deeds, and the night's rules
+- `game/src/render.js` — the painter: every pixel is drawn by code
+- `game/src/input.js` — mouse and keyboard
+- `game/src/audio.js` — WebAudio: a night pad and a phrase for every deed
+- `game/src/shots.js` — the screenshot scenes behind `?shot=`
+
+All art and sound are original and made by this code: canvas painting and synthesised WebAudio. MIT licensed.
